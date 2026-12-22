@@ -1,0 +1,36 @@
+{
+  "name": "kori",
+  "version": "0.1.0",
+  "description": "Kori — stiff/static TS/JS dialect & universal runtime (Node, Bun, MochiBerry)",
+  "type": "module",
+  "license": "MIT",
+  "main": "./src/index.js",
+  "types": "./types/index.d.ts",
+  "bin": { "kori": "./bin/kori.js" },
+  "exports": {
+    ".": { "import": "./src/index.js", "types": "./types/index.d.ts" },
+    "./runtime": { "import": "./src/runtime/index.js", "types": "./types/runtime.d.ts" },
+    "./runtime/*": "./src/runtime/*.js",
+    "./bun": "./src/plugins/bun.js",
+    "./bun/preload": "./src/plugins/bun-preload.js",
+    "./esbuild": "./src/plugins/esbuild.js",
+    "./vite": "./src/plugins/vite.js",
+    "./register": "./src/plugins/register.js",
+    "./types": "./types/index.d.ts",
+    "./package.json": "./package.json"
+  },
+  "files": ["src", "bin", "types", "schema", "examples", "README.md", "LICENSE"],
+  "scripts": {
+    "test": "node tests/run-all.mjs",
+    "test:node": "node --test tests/node.test.mjs",
+    "test:bun": "bun test tests/bun.test.mjs",
+    "test:mbjs": "node tests/mbjs-runner.mjs",
+    "build": "node bin/kori.js build examples/bot_session.ts --emit js --outdir examples/out"
+  },
+  "engines": { "node": ">=18" },
+  "dependencies": {
+    "acorn": "^8.15.0",
+    "acorn-typescript": "^1.4.13",
+    "magic-string": "^0.30.17"
+  }
+}

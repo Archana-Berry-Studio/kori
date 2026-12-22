@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kori.dev/schema/v1.json",
+  "title": "Kori configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "mode": {
+      "oneOf": [
+        { "enum": ["adaptive", "off", "observe", "seal", "typed", "frozen"] },
+        { "type": "integer", "minimum": 0, "maximum": 4 }
+      ]
+    },
+    "include": { "type": "array", "items": { "type": "string" } },
+    "exclude": { "type": "array", "items": { "type": "string" } },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["match", "mode"],
+        "additionalProperties": false,
+        "properties": {
+          "match": { "type": "string" },
+          "mode": { "enum": ["off", "observe", "seal", "typed", "frozen"] },
+          "strict": { "type": "boolean" }
+        }
+      }
+    },
+    "inference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "minArraySize": { "type": "integer", "minimum": 0 },
+        "requireMonomorphic": { "type": "boolean" },
+        "spillPolicy": { "enum": ["seal", "soft", "dynamic"] }
+      }
+    },
+    "escapeHatches": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowAny": { "type": "boolean" },
+        "allowEval": { "type": "boolean" },
+        "allowDynamicAssign": { "type": "string" }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "emit": { "enum": ["auto", "js", "ts"] },
+        "target": { "enum": ["node", "bun", "universal"] },
+        "runtimeImport": { "type": "string" },
+        "outdir": { "type": "string" },
+        "sourcemap": { "type": "boolean" }
+      }
+    }
+  }
+}
