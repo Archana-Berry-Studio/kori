@@ -10,7 +10,7 @@ export interface KoriToken<T> {
 export interface KoriStruct<T = any> {
   new (init?: Partial<T>): T;
   readonly __kori_struct: true;
-  readonly fields: ReadonlyArray<{ key: string; type: any }>;
+  readonly fields: ReadonlyArray<{ key: string; type: any; readonly?: boolean }>;
   readonly keys: ReadonlyArray<string>;
   readonly schema: Record<string, any>;
   readonly bytes: number;
@@ -39,6 +39,10 @@ export declare const bool: KoriToken<boolean>;
 export declare const char: KoriToken<number>;
 export declare const str: KoriToken<string>;
 export declare const dyn: KoriToken<unknown>;
+/** Mark a struct field as read-only (non-writable at runtime). */
+export declare function ro<T>(token: KoriToken<T>): KoriToken<T>;
+/** Escape hatch type: values annotated KoriDynamic<T> are not sealed/converted. */
+export type KoriDynamic<T = unknown> = T;
 
 // Kori-TS type aliases (same names as runtime tokens, usable in annotations).
 export type i8 = number;

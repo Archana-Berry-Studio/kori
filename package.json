@@ -1,6 +1,6 @@
 {
   "name": "kori",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Kori — stiff/static TS/JS dialect & universal runtime (Node, Bun, MochiBerry)",
   "type": "module",
   "license": "MIT",
@@ -25,7 +25,8 @@
     "test:node": "node --test tests/node.test.mjs",
     "test:bun": "bun test tests/bun.test.mjs",
     "test:mbjs": "node tests/mbjs-runner.mjs",
-    "build": "node bin/kori.js build examples/bot_session.ts --emit js --outdir examples/out"
+    "build": "node bin/kori.js build examples/bot_session.ts --emit js --outdir examples/out",
+    "bench": "node bin/kori.js bench --n 200000"
   },
   "engines": { "node": ">=18" },
   "dependencies": {

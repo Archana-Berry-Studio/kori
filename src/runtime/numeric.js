@@ -29,6 +29,24 @@ export const char = token("char", 1, (v) => {
 export const str = token("str", 0, (v) => (v === undefined || v === null ? "" : String(v)), "");
 export const dyn = token("dyn", 0, (v) => v, undefined);
 
+// Mark a struct field as read-only (non-writable after construction).
+export function ro(inner) {
+  const t = resolveToken(inner) || inner;
+  return Object.freeze({
+    __kori: true,
+    __kori_readonly: true,
+    kind: "readonly",
+    inner: t,
+    bytes: t && typeof t.bytes === "number" ? t.bytes : 0,
+    default: t ? t.default : undefined,
+    coerce(v) {
+      if (!t) return v;
+      if (v === undefined || v === null) return t.default;
+      return t.coerce(v);
+    },
+  });
+}
+
 export const TOKENS = Object.freeze({
   i8, i16, i32, u8, u16, u32, f32, f64, bool, char, str, dyn,
   number: f64,
@@ -39,6 +57,7 @@ export const TOKENS = Object.freeze({
 });
 
 export function resolveToken(t) {
+  if (t && t.__kori_readonly) return resolveToken(t.inner);
   if (t && t.__kori === true) return t;
   if (typeof t === "string" && TOKENS[t]) return TOKENS[t];
   return null;

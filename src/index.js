@@ -4,7 +4,7 @@ import * as acorn from "acorn";
 import tsPlugin from "acorn-typescript";
 import MagicString from "magic-string";
 
-export const version = "0.1.0";
+export const version = "0.2.0";
 
 const KoriParser = acorn.Parser.extend(tsPlugin());
 
@@ -175,17 +175,50 @@ function fieldsFromSchemaObject(node) {
     const key = keyName(prop.key);
     if (key == null) return null;
     let token = "dyn";
-    if (prop.value && prop.value.type === "Identifier" && KORI_TOKENS.has(prop.value.name)) {
-      token = prop.value.name;
-    } else if (prop.value && prop.value.type === "MemberExpression" &&
-               prop.value.object && prop.value.object.type === "Identifier" &&
-               prop.value.object.name === "kori" && prop.value.property &&
-               prop.value.property.name && KORI_TOKENS.has(prop.value.property.name)) {
-      token = prop.value.property.name;
+    let readonly = false;
+    let valueNode = prop.value;
+    if (valueNode && valueNode.type === "CallExpression" && valueNode.callee &&
+        valueNode.callee.type === "Identifier" && valueNode.callee.name === "ro" &&
+        valueNode.arguments && valueNode.arguments.length >= 1) {
+      readonly = true;
+      valueNode = valueNode.arguments[0];
     }
-    fields.push({ key, token });
+    if (valueNode && valueNode.type === "Identifier" && KORI_TOKENS.has(valueNode.name)) {
+      token = valueNode.name;
+    } else if (valueNode && valueNode.type === "MemberExpression" &&
+               valueNode.object && valueNode.object.type === "Identifier" &&
+               valueNode.object.name === "kori" && valueNode.property &&
+               valueNode.property.name && KORI_TOKENS.has(valueNode.property.name)) {
+      token = valueNode.property.name;
+    }
+    fields.push({ key, token, readonly });
   }
   return fields;
+}
+
+function findKoriHint(source, start) {
+  const before = source.slice(Math.max(0, start - 600), start);
+  const trimmed = before.replace(/\s+$/, "");
+  const re = /@kori\s+(dynamic|soft|seal|typed|frozen)\b/i;
+  if (trimmed.endsWith("*/")) {
+    const idx = trimmed.lastIndexOf("/*");
+    if (idx >= 0) {
+      const m = re.exec(trimmed.slice(idx));
+      if (m) return m[1].toLowerCase();
+    }
+  }
+  const lines = before.split(/\r?\n/);
+  const cur = lines[lines.length - 1] || "";
+  let m = re.exec(cur);
+  if (m) return m[1].toLowerCase();
+  for (let i = lines.length - 2; i >= 0 && i >= lines.length - 5; i--) {
+    const t = lines[i].trim();
+    if (!t) continue;
+    m = /^(?:\/\/|\/\*|\*)\s*@kori\s+(dynamic|soft|seal|typed|frozen)\b/i.exec(t);
+    if (m) return m[1].toLowerCase();
+    break;
+  }
+  return null;
 }
 
 function collectStructs(ast, diagnostics, filename) {
@@ -310,6 +343,7 @@ function collectStructs(ast, diagnostics, filename) {
         if (!name) return "dyn";
         if (KORI_TOKENS.has(name)) return name;
         if (TOKEN_ALIASES[name]) return TOKEN_ALIASES[name];
+        if (name === "KoriDynamic") return "dyn";
         if (primitiveAliases.has(name)) return primitiveAliases.get(name);
         if (names.has(name)) return name;
         return "dyn";
@@ -364,7 +398,7 @@ function collectStructs(ast, diagnostics, filename) {
           continue;
         }
         const token = resolveToken(member.typeAnnotation, member);
-        fields.push({ key, token });
+        fields.push({ key, token, readonly: !!member.readonly });
       } else if (member.type === "TSMethodSignature" || member.type === "TSCallSignatureDeclaration" ||
                  member.type === "TSConstructSignatureDeclaration") {
         diagnostics.push(makeDiagnostic("W-KORI-102", "warning",
@@ -531,7 +565,12 @@ export function transform(source, options = {}) {
     const parts = [];
     for (const f of fields) {
       if (KORI_TOKENS.has(f.token)) touchTokenImport(f.token);
-      parts.push(`${schemaKey(f.key)}: ${f.token}`);
+      if (f.readonly) {
+        imports.add("ro");
+        parts.push(`${schemaKey(f.key)}: ro(${f.token})`);
+      } else {
+        parts.push(`${schemaKey(f.key)}: ${f.token}`);
+      }
     }
     return `{ ${parts.join(", ")} }`;
   };
@@ -554,7 +593,7 @@ export function transform(source, options = {}) {
   for (const info of structs.values()) {
     analysis.structs.push({
       name: info.name,
-      fields: info.fields.map((f) => ({ name: f.key, token: f.token })),
+      fields: info.fields.map((f) => ({ name: f.key, token: f.token, readonly: !!f.readonly })),
     });
     if (!info.runtime) handledStructDecls.add(info.declNode);
   }
@@ -614,6 +653,7 @@ export function transform(source, options = {}) {
       case "TSTypeReference": {
         if (!t.typeName || t.typeName.type !== "Identifier") return "dyn";
         const name = t.typeName.name;
+        if (name === "KoriDynamic") return "dyn";
         if (KORI_TOKENS.has(name)) return name;
         if (TOKEN_ALIASES[name]) return TOKEN_ALIASES[name];
         if (primitiveAliases.has(name)) return primitiveAliases.get(name);
@@ -688,9 +728,19 @@ export function transform(source, options = {}) {
         ms.overwrite(node.start, node.end, "str");
         touchTokenImport("str");
         return;
+      case "TSAnyKeyword":
+      case "TSUnknownKeyword":
+        ms.overwrite(node.start, node.end, "dyn");
+        touchTokenImport("dyn");
+        return;
       case "TSTypeReference": {
         if (node.typeName && node.typeName.type === "Identifier") {
           const name = node.typeName.name;
+          if (name === "KoriDynamic") {
+            ms.overwrite(node.start, node.end, "dyn");
+            touchTokenImport("dyn");
+            return;
+          }
           const mapped = TOKEN_ALIASES[name] || (KORI_TOKENS.has(name) ? name : null);
           if (mapped) {
             ms.overwrite(node.start, node.end, mapped);
@@ -856,6 +906,8 @@ export function transform(source, options = {}) {
 
   const visitStatement = (stmt, scope, ctx) => {
     if (!stmt) return;
+    const hint = findKoriHint(source, stmt.start);
+    if (hint) ctx = { ...ctx, hint };
     // Top-level type declarations replaced/skipped
     if (stmt.type === "TSInterfaceDeclaration" || stmt.type === "TSTypeAliasDeclaration") {
       if (existingAliasNodes.has(stmt)) {
@@ -1015,9 +1067,18 @@ export function transform(source, options = {}) {
 
       if (decl.init) {
         let expected = null;
+        const annType = ann ? unwrapTypeAnnotation(ann) : null;
+        const dynType = annType && (
+          annType.type === "TSAnyKeyword" || annType.type === "TSUnknownKeyword" ||
+          (annType.type === "TSTypeReference" && annType.typeName &&
+           annType.typeName.type === "Identifier" && annType.typeName.name === "KoriDynamic"));
         if (shape && shape.kind === "struct") expected = { kind: "struct", name: shape.name };
         else if (fixed) expected = { kind: "fixedElem" };
-        visit(decl.init, scope, { ...ctx, expected });
+        visit(decl.init, scope, {
+          ...ctx,
+          expected: dynType ? null : expected,
+          skipObjectWrap: dynType || ctx.skipObjectWrap || ctx.hint === "dynamic" ? true : ctx.skipObjectWrap,
+        });
       }
     }
   };
@@ -1352,6 +1413,12 @@ export function transform(source, options = {}) {
 
   const handleObjectExpression = (node, scope, ctx) => {
     const expected = ctx.expected;
+    const hint = ctx.hint;
+    const effectivePolicy = hint === "soft"
+      ? "soft"
+      : (hint === "seal" || hint === "typed" || hint === "frozen")
+        ? "seal"
+        : sealingPolicy;
     if (expected && expected.kind === "struct") {
       const info = getStructInfo(expected.name);
       imports.add("struct");
@@ -1389,7 +1456,7 @@ export function transform(source, options = {}) {
       }
       return;
     }
-    if (ctx.skipObjectWrap || sealingPolicy === "dynamic" || levelNum < LEVELS.seal) {
+    if (ctx.skipObjectWrap || hint === "dynamic" || effectivePolicy === "dynamic" || levelNum < LEVELS.seal) {
       for (const prop of node.properties || []) {
         if (prop.type === "SpreadElement") visit(prop.argument, scope, { ...ctx, expected: null });
         else if (prop.type === "Property") {
@@ -1401,7 +1468,7 @@ export function transform(source, options = {}) {
     }
     // Auto-seal untyped object literals
     const schema = inferObjectSchema(node, scope);
-    if (sealingPolicy === "soft") {
+    if (effectivePolicy === "soft") {
       imports.add("softSeal");
       ms.appendLeft(node.start, "softSeal(");
       if (schema) {

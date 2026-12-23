@@ -14,6 +14,7 @@ import {
   f64,
   bool,
   str,
+  ro,
 } from "../src/runtime/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -61,6 +62,30 @@ test("bun runtime: struct + FixedArray SoA + rigid views", () => {
   soft.b = 2;
   expect(soft.b).toBe(2);
   expect(Object.isSealed(soft)).toBe(true);
+});
+
+test("bun runtime + transform: readonly fields and escape-hatch hints", async () => {
+  const R = struct({ id: ro(i32), v: f64 });
+  const o = new R({ id: 1, v: 2 });
+  expect(() => { o.id = 9; }).toThrow();
+  expect(o.id).toBe(1);
+  const src = `
+"use kori:seal";
+interface A { readonly id: number; v: number }
+export const a: A = { id: 3, v: 4 };
+// @kori dynamic
+const dyn = { k: 1 };
+/** @kori soft */
+const soft = { k: 2 };
+soft.spill = 5;
+export const flags = [Object.isSealed(a), Object.isSealed(dyn), Object.isSealed(soft), soft.spill].join(",");
+`;
+  const res = transform(src, { filename: "hints.ts", emit: "js" });
+  const p = path.join(TMP, `hints_${++seq}.mjs`);
+  fs.writeFileSync(p, res.code);
+  const mod = await import(pathToFileURL(p).href + "?v=" + seq);
+  expect(mod.flags).toBe("true,false,true,5");
+  expect(() => { mod.a.id = 9; }).toThrow();
 });
 
 test("bun executes transformed plain TS -> Kori-JS", async () => {

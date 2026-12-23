@@ -125,5 +125,29 @@ console.log("SPILL_OK", cfg.a, cfg.b, "b" in cfg, Object.isSealed(cfg), nums[0],
   { spillPolicy: "soft" }
 );
 
+// 6. readonly fields + escape-hatch hints (dynamic/soft)
+check(
+  "readonly + @kori hints",
+  `"use kori:seal";
+interface Account { readonly id: number; balance: number }
+const acc: Account = { id: 1, balance: 5 };
+let roErr = false;
+try { acc.id = 9; } catch (e) { roErr = true; }
+acc.balance = 7;
+// @kori dynamic
+const dynObj = { x: 1 };
+/** @kori soft */
+const softObj = { y: 2 };
+softObj.z = 3;
+const rigidObj = { q: 4 };
+let rigidThrown = false;
+try { rigidObj.extra = 1; } catch (e) { rigidThrown = true; }
+console.log("MBJS_ENRICH", acc.id, acc.balance, roErr, Object.isSealed(dynObj), Object.isSealed(softObj), softObj.z, Object.isSealed(rigidObj), rigidThrown);
+`,
+  /MBJS_ENRICH 1 7 true false true 3 true true/,
+  "js",
+  "enrich.ts"
+);
+
 console.log(`MBJS SUMMARY: passed=${pass} failed=${fail} (${mbjs})`);
 process.exit(fail ? 1 : 0);

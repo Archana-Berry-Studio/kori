@@ -2,15 +2,19 @@
 import { defaultFor, resolveToken } from "./numeric.js";
 
 function normalizeFieldType(type) {
-  if (type && type.__kori === true) return { kind: "token", token: type };
+  if (type && type.__kori_readonly) {
+    const inner = normalizeFieldType(type.inner);
+    return { ...inner, readonly: true };
+  }
+  if (type && type.__kori === true) return { kind: "token", token: type, readonly: false };
   if (typeof type === "string") {
     const t = resolveToken(type);
-    if (t) return { kind: "token", token: t };
+    if (t) return { kind: "token", token: t, readonly: false };
   }
   if (typeof type === "function" && Array.isArray(type.fields)) {
-    return { kind: "struct", ctor: type };
+    return { kind: "struct", ctor: type, readonly: false };
   }
-  return { kind: "token", token: null };
+  return { kind: "token", token: null, readonly: false };
 }
 
 function coerceStored(field, value) {
@@ -43,7 +47,7 @@ export function struct(schema) {
       const value = coerceStored(f.norm, src[f.key]);
       Object.defineProperty(this, f.key, {
         value,
-        writable: true,
+        writable: !f.norm.readonly,
         enumerable: true,
         configurable: false,
       });
@@ -54,7 +58,7 @@ export function struct(schema) {
   Struct.def = true;
   Struct.__kori = true;
   Struct.__kori_struct = true;
-  Struct.fields = fields.map((f) => ({ key: f.key, type: f.type }));
+  Struct.fields = fields.map((f) => ({ key: f.key, type: f.type, readonly: !!f.norm.readonly }));
   Struct.keys = keys;
   Struct.schema = schema;
   Struct.bytes = fields.reduce((n, f) => {
@@ -74,10 +78,11 @@ export function seal(obj, schema) {
   if (schema && typeof schema === "object") {
     for (const key of Object.keys(schema)) {
       const field = normalizeFieldType(schema[key]);
+      const writable = !field.readonly;
       if (!(key in obj)) {
         Object.defineProperty(obj, key, {
           value: coerceStored(field, undefined),
-          writable: true,
+          writable,
           enumerable: true,
           configurable: false,
         });
@@ -85,7 +90,7 @@ export function seal(obj, schema) {
         const value = coerceStored(field, obj[key]);
         Object.defineProperty(obj, key, {
           value,
-          writable: true,
+          writable,
           enumerable: true,
           configurable: false,
         });
@@ -117,7 +122,7 @@ export function softSeal(obj, schema, policy) {
       const value = coerceStored(field, obj[key]);
       Object.defineProperty(obj, key, {
         value,
-        writable: true,
+        writable: !field.readonly,
         enumerable: true,
         configurable: false,
       });

@@ -9,6 +9,7 @@ import {
   KoriError,
   version,
 } from "../src/index.js";
+import { struct, FixedArray, i32, bool, f64 } from "../src/runtime/index.js";
 
 const SOURCE_EXT_RE = /\.(kori\.)?[cm]?[tj]sx?$/i;
 const KORI_EXT_RE = /\.(kori\.)?[cm]?tsx?$/i;
@@ -21,6 +22,7 @@ Usage:
   kori convert <file> --to ts|js      convert one file / tree dialect
   kori check [files...]               validate and print diagnostics
   kori report [files...]              print static analysis report
+  kori bench [--n N]                  compare plain objects vs FixedArray SoA
   kori init [dir]                     create kori.config.json
 
 Options:
@@ -37,6 +39,7 @@ Options:
   --sourcemap             write .map files + sourceMappingURL
   --no-sourcemap          disable source maps
   --quiet                 only print errors
+  --n <count>             bench element count (default 200000)
   -h, --help              show help
   -v, --version           show version
 `;
@@ -94,6 +97,8 @@ function parseArgs(argv) {
         "runtime-import": "runtimeImport",
         "spill-policy": "spillPolicy",
         spill: "spillPolicy",
+        n: "n",
+        count: "n",
       };
       if (key in takes) {
         if (val == null) {
@@ -472,6 +477,68 @@ function cmdInit(opts, cwd) {
   return 0;
 }
 
+function fmtBytes(n) {
+  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + " MB";
+  if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
+  return n + " B";
+}
+
+function cmdBench(opts) {
+  const n = opts.n == null ? 200000 : Number(opts.n);
+  if (!Number.isInteger(n) || n < 1 || n > 2000000) {
+    throw new KoriError("--n must be an integer between 1 and 2,000,000");
+  }
+  const Session = struct({ id: i32, active: bool, score: f64 });
+  // warm-up
+  {
+    const w = FixedArray(Session, 100);
+    for (let i = 0; i < 100; i++) { w.id[i] = i; w.active[i] = (i & 1) === 0; w.score[i] = i * 0.25; }
+  }
+
+  const t0 = process.hrtime.bigint();
+  const objs = new Array(n);
+  for (let i = 0; i < n; i++) {
+    objs[i] = { id: i, active: i % 2 === 0, score: i * 0.25 };
+  }
+  let sumPlain = 0;
+  for (let i = 0; i < n; i++) {
+    sumPlain += objs[i].id + objs[i].score + (objs[i].active ? 1 : 0);
+  }
+  const t1 = process.hrtime.bigint();
+  const plainMs = Number(t1 - t0) / 1e6;
+
+  const k0 = process.hrtime.bigint();
+  const pool = FixedArray(Session, n);
+  const ids = pool.id;
+  const actives = pool.active;
+  const scores = pool.score;
+  for (let i = 0; i < n; i++) {
+    ids[i] = i;
+    actives[i] = (i % 2 === 0) ? 1 : 0;
+    scores[i] = i * 0.25;
+  }
+  let sumKori = 0;
+  for (let i = 0; i < n; i++) {
+    sumKori += ids[i] + scores[i] + (actives[i] ? 1 : 0);
+  }
+  const k1 = process.hrtime.bigint();
+  const koriMs = Number(k1 - k0) / 1e6;
+
+  if (sumPlain !== sumKori) {
+    throw new KoriError(`benchmark mismatch: plain=${sumPlain} kori=${sumKori}`);
+  }
+  const plainEst = n * 64; // rough JS object + 3 property slots estimate
+  const koriExact = n * Session.bytes; // Int32 + Uint8 + Float64 = 13 bytes/element
+  const speedup = koriMs > 0 ? plainMs / koriMs : 0;
+  const saved = plainEst > koriExact ? (1 - koriExact / plainEst) * 100 : 0;
+  process.stdout.write(`Kori bench (n = ${n})\n`);
+  process.stdout.write(`  plain object array      : ${plainMs.toFixed(2)} ms   ~${fmtBytes(plainEst)} estimated\n`);
+  process.stdout.write(`  Kori FixedArray SoA     : ${koriMs.toFixed(2)} ms    ${fmtBytes(koriExact)} exact (${Session.bytes} B/elem)\n`);
+  process.stdout.write(`  speedup                 : ${speedup.toFixed(2)}x\n`);
+  process.stdout.write(`  memory saved (est.)     : ${saved.toFixed(1)}%  (checksum ${sumKori})\n`);
+  return 0;
+}
+
 function main() {
   const cwd = process.cwd();
   let opts;
@@ -492,6 +559,9 @@ function main() {
   try {
     if (opts.command === "init") {
       return cmdInit(opts, cwd);
+    }
+    if (opts.command === "bench") {
+      return cmdBench(opts);
     }
     const { config } = loadConfig(opts.config, cwd);
     switch (opts.command) {

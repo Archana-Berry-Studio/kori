@@ -4,6 +4,7 @@ import { defaultFor, resolveToken, typedArrayFor } from "./numeric.js";
 const boolToken = resolveToken("bool");
 
 function fieldToken(field) {
+  if (field.type && field.type.__kori_readonly) return resolveToken(field.type.inner);
   if (field.type && field.type.__kori === true) return field.type;
   if (typeof field.type === "string") return resolveToken(field.type);
   return null;
@@ -36,17 +37,26 @@ export function FixedArray(schemaOrToken, n) {
       for (let fi = 0; fi < fields.length; fi++) {
         const key = fields[fi].key;
         const tok = norms[key];
-        Object.defineProperty(view, key, {
-          enumerable: true,
-          configurable: false,
-          get() {
-            const v = cols[key][i];
-            return tok && tok === boolToken ? !!v : v;
-          },
-          set(v) {
-            cols[key][i] = tok ? tok.coerce(v) : v;
-          },
-        });
+        const getter = function () {
+          const v = cols[key][i];
+          return tok && tok === boolToken ? !!v : v;
+        };
+        if (fields[fi].readonly) {
+          Object.defineProperty(view, key, {
+            enumerable: true,
+            configurable: false,
+            get: getter,
+          });
+        } else {
+          Object.defineProperty(view, key, {
+            enumerable: true,
+            configurable: false,
+            get: getter,
+            set(v) {
+              cols[key][i] = tok ? tok.coerce(v) : v;
+            },
+          });
+        }
       }
       return Object.seal(view);
     }

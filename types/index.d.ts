@@ -35,7 +35,7 @@ export interface KoriAnalysis {
   format: KoriFormat;
   mode: KoriLevel;
   level: number;
-  structs: Array<{ name: string; fields: Array<{ name: string; token: string }> }>;
+  structs: Array<{ name: string; fields: Array<{ name: string; token: string; readonly?: boolean }> }>;
   fixedArrays: Array<{ name: string; element: string; size?: string; line?: number }>;
   sealedObjects: number;
   structObjects: number;

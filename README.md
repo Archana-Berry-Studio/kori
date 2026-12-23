@@ -47,6 +47,7 @@ npx kori build src/app.ts --emit js --outdir dist
 npx kori convert src/app.ts --to ts -o src/app.kori.ts
 npx kori check src/
 npx kori report src/
+npx kori bench --n 200000
 npx kori init
 ```
 
@@ -157,6 +158,36 @@ cfg.port = 9090;
 With `--spill soft` / `spillPolicy: "soft"` untyped literals use `softSeal`:
 new properties spill into a hidden map (optionally `"silent"`/`"throw"`).
 
+### Readonly fields, escape hatches & benchmarks
+
+`readonly` interface fields become **non-writable** sealed properties via the
+runtime `ro()` wrapper:
+
+```ts
+interface Account { readonly id: number; balance: number }
+const acc: Account = { id: 1, balance: 10 };
+acc.balance = 20;   // ok
+acc.id = 9;         // TypeError: id is read-only
+```
+
+Per-statement escape hatches (comments) and type escape hatch:
+
+```ts
+// @kori dynamic  -> object literals in this statement are left untouched
+const dyn = { a: 1 };
+
+/** @kori soft */  // -> softSeal spill compatibility
+const soft = { b: 2 };
+soft.extra = 3;     // spilled, still readable
+
+let esc: KoriDynamic<{ x: number }> = { x: 4 }; // no sealing/wrapping
+```
+
+`kori bench --n 200000` compares a plain JS object array with a Kori
+`FixedArray` SoA (column fast path) and reports time, exact SoA bytes
+(`Session.bytes * n`) and speedup. Example on Node 26: ~2.9x faster and
+~80% less memory (12.2 MB estimated vs 2.48 MB exact for 200k rows).
+
 ## Modes & directives
 
 Per-file directive (`"use kori:<level>"`) or `--mode`:
@@ -192,6 +223,7 @@ kori build [files...] [options]
 kori convert <file> --to ts|js [-o out]   # stdout if no -o/--outdir
 kori check [files...]       # diagnostics + summary, exit 1 on errors
 kori report [files...]      # struct/field/fixedArray report (--json optional)
+kori bench [--n N]          # plain object array vs Kori FixedArray SoA
 kori init [dir]             # create kori.config.json
 ```
 
@@ -275,6 +307,8 @@ Diagnostics codes:
 ## Runtime (`kori/runtime`)
 
 - `struct(schema)` → constructor with sealed non-configurable fields, coerced by token.
+- `ro(token)` → marks a struct/fixed-array field read-only (non-writable; writes throw).
+- `KoriDynamic<T>` → TS type escape hatch (not sealed/wrapped).
 - `seal(obj, schema?)` → hard-seals existing literal; unknown props throw later.
 - `softSeal(obj, schema?, policy?)` → sealed target + spill map (`warn`/`silent`/`throw`).
 - `FixedArray(Struct | token, n)` → SoA TypedArray columns + sealed index views + `length`.
@@ -296,15 +330,16 @@ npm run test:bun  # bun test tests/bun.test.mjs
 npm run test:mbjs # node tests/mbjs-runner.mjs
 ```
 
-- **Node.js**: 16 tests — runtime rigidity/coercion/SoA, TS→JS & TS→TS
-  outputs executed, Kori-JS/Kori-TS round-trip, JS→TS, diagnostics, CLI
-  build/convert/check/report/init, Node loader, esbuild/Vite plugin helpers.
-- **Bun.js**: 5 tests — runtime, transformed JS, direct Kori-TS execution,
-  Kori-JS example, Bun `plugin()` loading `.kori.ts`.
-- **MochiBerry (mbjs)**: 5 checks — runtime + FixedArray + rigid views,
+- **Node.js**: 19 tests — runtime rigidity/coercion/SoA/readonly, TS→JS &
+  TS→TS outputs executed, Kori-JS/Kori-TS round-trip, JS→TS, readonly
+  fields, `@kori dynamic/soft` hints + `KoriDynamic`, diagnostics, CLI
+  build/convert/check/report/bench/init, Node loader, esbuild/Vite plugins.
+- **Bun.js**: 6 tests — runtime, readonly + escape-hatch hints, transformed
+  JS, direct Kori-TS execution, Kori-JS example, Bun `plugin()` loading `.kori.ts`.
+- **MochiBerry (mbjs)**: 6 checks — runtime + FixedArray + rigid views,
   plain TS→Kori-JS, FixedArray SoA, Kori-JS sealing, softSeal spill +
-  primitive FixedArray. Runner finds `mbjs` via `MBJS` env or
-  `../libmochiberry/build/mbjs(.exe)`.
+  primitive FixedArray, readonly + `@kori` hints. Runner finds `mbjs` via
+  `MBJS` env or `../libmochiberry/build/mbjs(.exe)`.
 
 ## Repository layout
 

@@ -24,6 +24,7 @@ import {
   f64,
   bool,
   str,
+  ro,
 } from "../src/runtime/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -119,6 +120,78 @@ test("runtime: primitive FixedArray, FixedString, softSeal", () => {
   assert.equal("extra" in soft, true);
   const strictSpill = softSeal({ a: 1 }, { a: i32 }, "throw");
   assert.throws(() => { strictSpill.extra = 1; }, TypeError);
+});
+
+test("runtime: readonly fields (ro) reject writes; FixedArray view readonly", () => {
+  const Account = struct({ id: ro(i32), balance: f64 });
+  const a = new Account({ id: 1, balance: 10 });
+  a.balance = 20;
+  assert.equal(a.balance, 20);
+  assert.throws(() => { a.id = 9; }, TypeError);
+  assert.equal(a.id, 1);
+  const d = Object.getOwnPropertyDescriptor(a, "id");
+  assert.equal(d.writable, false);
+  const arr = FixedArray(Account, 2);
+  arr[0] = { id: 5, balance: 1 };
+  assert.equal(arr[0].id, 5);
+  assert.throws(() => { arr[0].id = 8; }, TypeError);
+  arr[0].balance = 3;
+  assert.equal(arr[0].balance, 3);
+});
+
+test("transform: @kori hints (dynamic/soft) and KoriDynamic escape hatch", async () => {
+  const src = `
+"use kori:seal";
+// @kori dynamic
+const dynCfg = { a: 1 };
+/** @kori soft */
+const softCfg = { b: 2 };
+const rigidCfg = { c: 3 };
+let esc: KoriDynamic<{ x: number }> = { x: 4 };
+export const out = {
+  dynSealed: Object.isSealed(dynCfg),
+  softSealed: Object.isSealed(softCfg),
+  rigidSealed: Object.isSealed(rigidCfg),
+  escSealed: Object.isSealed(esc),
+};
+softCfg.extra = 7;
+export const spilled = softCfg.extra;
+export function addRigid() { rigidCfg.extra = 1; }
+`;
+  const js = transform(src, { filename: "hints.js", emit: "js" });
+  assert.match(js.code, /const dynCfg = \{ a: 1 \};/);
+  assert.match(js.code, /const softCfg = softSeal\(/);
+  assert.match(js.code, /\"silent\"/);
+  assert.match(js.code, /const rigidCfg = seal\(/);
+  assert.equal(js.analysis.sealedObjects, 3); // softCfg + rigidCfg + exported out object
+  const mod = await importModule(js.code, "hints.mjs");
+  assert.deepEqual(mod.out, {
+    dynSealed: false,
+    softSealed: true,
+    rigidSealed: true,
+    escSealed: false,
+  });
+  assert.equal(mod.spilled, 7);
+  assert.throws(() => mod.addRigid(), TypeError);
+  const ts = transform(src, { filename: "hints.js", emit: "ts" });
+  assert.match(ts.code, /let esc: dyn = \{ x: 4 \};/);
+});
+
+test("transform: readonly interface field emits ro() and enforces non-writable", async () => {
+  const src = `
+interface Account { readonly id: number; balance: number }
+export const acc: Account = { id: 1, balance: 10 };
+export function tryWrite() { acc.id = 99; }
+`;
+  const js = transform(src, { filename: "ro.ts", emit: "js" });
+  assert.match(js.code, /struct\(\{ id: ro\(f64\), balance: f64 \}\)/);
+  assert.equal(js.analysis.structs[0].fields[0].readonly, true);
+  const mod = await importModule(js.code, "ro.mjs");
+  assert.equal(mod.acc.id, 1);
+  assert.throws(() => mod.tryWrite(), TypeError);
+  assert.equal(mod.acc.id, 1);
+  const ts = transform(src, { filename: "ro.ts", emit: "ts" });
+  assert.match(ts.code, /class Account extends struct\(\{ id: ro\(f64\), balance: f64 \}\) \{\}/);
 });
 
 test("transform: plain TS -> Kori-JS with rigid structs and sealed literals", async () => {
@@ -360,6 +433,13 @@ test("CLI: build, convert, check, report, init and config rules", () => {
   assert.equal(r.status, 0, r.stderr);
   assert.ok(fs.existsSync(path.join(initDir, "kori.config.json")));
   assert.ok(fs.existsSync(path.join(initDir, "src")) === false);
+
+  // bench command
+  r = spawnSync(process.execPath, [cli, "bench", "--n", "2000"], { cwd: ROOT, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Kori bench \(n = 2000\)/);
+  assert.match(r.stdout, /Kori FixedArray SoA/);
+  assert.match(r.stdout, /speedup\s+: [0-9.]+x/);
 
   // CLI check on error file returns non-zero
   const badFile = path.join(TMP, "bad.ts");
