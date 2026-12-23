@@ -1,6 +1,6 @@
 {
   "name": "kori",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Kori — stiff/static TS/JS dialect & universal runtime (Node, Bun, MochiBerry)",
   "type": "module",
   "license": "MIT",

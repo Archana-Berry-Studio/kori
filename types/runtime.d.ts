@@ -98,4 +98,9 @@ export declare function traceObject<T extends object>(obj: T, sink: any, path: s
 export declare function traceArray<T extends any[]>(arr: T, sink: any, path: string): T;
 export declare function createTraceSink(): any;
 
+/** Frozen enum object with TS-compatible numeric reverse mapping. */
+export declare function defineEnum<T extends Record<string, string | number>>(
+  values: T
+): Readonly<T & Record<string, string | number>>;
+
 export declare const KORI_VERSION: string;

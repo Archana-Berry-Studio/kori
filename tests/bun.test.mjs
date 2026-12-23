@@ -88,6 +88,22 @@ export const flags = [Object.isSealed(a), Object.isSealed(dyn), Object.isSealed(
   expect(() => { mod.a.id = 9; }).toThrow();
 });
 
+test("bun executes transformed TS enums (defineEnum)", async () => {
+  const src = `
+export enum Color { Red = 1, Green, Blue = 4 }
+export enum Mode { Fast = "fast", Safe = "safe" }
+export const out = [Color.Red, Color.Green, Color.Blue, Color[4], Mode.Fast, Mode.Safe, Object.isFrozen(Color)].join(",");
+export const c: Color = Color.Blue;
+`;
+  const res = transform(src, { filename: "en.ts", emit: "js" });
+  const p = path.join(TMP, `enum_${++seq}.mjs`);
+  fs.writeFileSync(p, res.code);
+  const mod = await import(pathToFileURL(p).href + "?v=" + seq);
+  expect(mod.out).toBe("1,2,4,Blue,fast,safe,true");
+  expect(mod.c).toBe(4);
+  expect(Object.isFrozen(mod.Color)).toBe(true);
+});
+
 test("bun executes transformed plain TS -> Kori-JS", async () => {
   const src = `
 interface Item { id: number; ok: boolean; weight: number; }

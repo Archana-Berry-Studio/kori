@@ -149,5 +149,19 @@ console.log("MBJS_ENRICH", acc.id, acc.balance, roErr, Object.isSealed(dynObj), 
   "enrich.ts"
 );
 
+// 7. TS enums -> frozen defineEnum with reverse mapping
+check(
+  "TS enum -> defineEnum",
+  `"use kori:seal";
+export enum Color { Red = 1, Green, Blue = 4 }
+enum Mode { Fast = "fast", Safe = "safe" }
+const info = [Color.Red, Color.Green, Color.Blue, Color[4], Mode.Fast, Mode.Safe, Object.isFrozen(Color)].join(",");
+console.log("MBJS_ENUM", info);
+`,
+  /MBJS_ENUM 1,2,4,Blue,fast,safe,true/,
+  "js",
+  "enums.kori.ts"
+);
+
 console.log(`MBJS SUMMARY: passed=${pass} failed=${fail} (${mbjs})`);
 process.exit(fail ? 1 : 0);

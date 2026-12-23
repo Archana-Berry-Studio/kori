@@ -194,6 +194,38 @@ export function tryWrite() { acc.id = 99; }
   assert.match(ts.code, /class Account extends struct\(\{ id: ro\(f64\), balance: f64 \}\) \{\}/);
 });
 
+test("transform: TS enum -> frozen defineEnum (numeric + string, reversible)", async () => {
+  const src = `
+export enum Color { Red = 1, Green, Blue = 4 }
+export enum Mode { Fast = "fast", Safe = "safe" }
+export const info = [Color.Red, Color.Green, Color.Blue, Color[4], Mode.Fast, Mode.Safe, Object.isFrozen(Color)].join(",");
+export const typedColor: Color = Color.Green;
+export const typedMode: Mode = Mode.Safe;
+`;
+  const js = transform(src, { filename: "en.ts", emit: "js" });
+  assert.equal(js.diagnostics.length, 0);
+  assert.equal(js.analysis.enums.length, 2);
+  assert.equal(js.analysis.enums[0].kind, "numeric");
+  assert.equal(js.analysis.enums[1].kind, "string");
+  assert.match(js.code, /defineEnum\(\{ Red: 1, Green: 2, Blue: 4 \}\)/);
+  assert.match(js.code, /defineEnum\(\{ Fast: "fast", Safe: "safe" \}\)/);
+  const mod = await importModule(js.code, "enum.mjs");
+  assert.equal(mod.info, "1,2,4,Blue,fast,safe,true");
+  assert.equal(mod.typedColor, 2);
+  assert.equal(mod.typedMode, "safe");
+  assert.equal(Object.isFrozen(mod.Color), true);
+  assert.throws(() => { mod.Color.Red = 99; }, TypeError);
+
+  const ts = transform(src, { filename: "en.ts", emit: "ts" });
+  assert.match(ts.code, /defineEnum\(\{ Red: 1, Green: 2, Blue: 4 \}\) as const/);
+  assert.match(ts.code, /typedColor: \(typeof Color\)\[keyof typeof Color\]/);
+  const tsFile = path.join(TMP, "enum_typed.kori.ts");
+  fs.writeFileSync(tsFile, ts.code + `\nconsole.log("ENUM_TS", info, typedColor, typedMode);\n`);
+  const run = runNode(tsFile);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /ENUM_TS 1,2,4,Blue,fast,safe,true 2 safe/);
+});
+
 test("transform: plain TS -> Kori-JS with rigid structs and sealed literals", async () => {
   const src = `
 interface Session { id: number; active: boolean; score: number; }
@@ -353,9 +385,9 @@ export const ok = s.id === 5;
   assert.match(ts.code, /type Handler =/);
 });
 
-test("diagnostics: eval, delete, enum; checkKori and throwOnError", () => {
+test("diagnostics: eval, delete, namespace; checkKori and throwOnError", () => {
   const src = `
-enum Color { Red, Blue }
+namespace N { export const x = 1; }
 const cfg = { a: 1 };
 export function bad() { eval("1"); delete cfg.a; }
 `;
@@ -443,7 +475,7 @@ test("CLI: build, convert, check, report, init and config rules", () => {
 
   // CLI check on error file returns non-zero
   const badFile = path.join(TMP, "bad.ts");
-  fs.writeFileSync(badFile, `enum E { A }\nexport const x = 1;\n`);
+  fs.writeFileSync(badFile, `namespace N { export const x = 1; }\nexport const x = 1;\n`);
   r = spawnSync(process.execPath, [cli, "check", badFile], { cwd: ROOT, encoding: "utf8" });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /E-KORI-008/);

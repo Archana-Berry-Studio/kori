@@ -4,5 +4,6 @@ export * from "./struct.js";
 export * from "./array.js";
 export * from "./string.js";
 export * from "./trace.js";
+export * from "./enum.js";
 
-export const KORI_VERSION = "0.2.0";
+export const KORI_VERSION = "0.3.0";

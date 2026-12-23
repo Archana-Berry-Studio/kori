@@ -4,7 +4,7 @@ import * as acorn from "acorn";
 import tsPlugin from "acorn-typescript";
 import MagicString from "magic-string";
 
-export const version = "0.2.0";
+export const version = "0.3.0";
 
 const KoriParser = acorn.Parser.extend(tsPlugin());
 
@@ -221,9 +221,36 @@ function findKoriHint(source, start) {
   return null;
 }
 
+function parseDefineEnumCall(node) {
+  if (node && (node.type === "CallExpression" || node.type === "NewExpression") &&
+      node.callee && node.callee.type === "Identifier" && node.callee.name === "defineEnum" &&
+      node.arguments && node.arguments.length >= 1 &&
+      node.arguments[0].type === "ObjectExpression") {
+    return { schemaNode: node.arguments[0] };
+  }
+  return null;
+}
+
+function evalEnumLiteral(node) {
+  if (!node) return null;
+  if (node.type === "Literal" && (typeof node.value === "number" || typeof node.value === "string")) {
+    return node.value;
+  }
+  if (node.type === "UnaryExpression" &&
+      (node.operator === "-" || node.operator === "+") &&
+      node.argument && node.argument.type === "Literal" &&
+      typeof node.argument.value === "number") {
+    return node.operator === "-" ? -node.argument.value : node.argument.value;
+  }
+  return null;
+}
+
 function collectStructs(ast, diagnostics, filename) {
   const structs = new Map();
   const existingRuntime = new Map();
+  const enums = new Map();
+  const enumKinds = new Map();
+  const rawEnums = [];
 
   // Pass 0: existing runtime struct declarations: const X = struct({ ... })
   const scanStmt = (stmt, exported) => {
@@ -253,6 +280,36 @@ function collectStructs(ast, diagnostics, filename) {
   };
   for (const stmt of ast.body) scanStmt(stmt, stmt.type === "ExportNamedDeclaration");
 
+  // Pass 0b: existing runtime enums: const E = defineEnum({ ... })
+  const scanEnumStmt = (stmt, exported) => {
+    const decl = stmt && stmt.type === "ExportNamedDeclaration" ? stmt.declaration : stmt;
+    if (!decl || decl.type !== "VariableDeclaration") return;
+    for (const d of decl.declarations || []) {
+      if (!d.id || d.id.type !== "Identifier" || !d.init) continue;
+      const ec = parseDefineEnumCall(d.init);
+      if (!ec) continue;
+      const members = [];
+      let ok = true;
+      for (const prop of ec.schemaNode.properties || []) {
+        if (prop.type !== "Property") { ok = false; break; }
+        const key = keyName(prop.key);
+        const val = evalEnumLiteral(prop.value);
+        if (key == null || val === null) { ok = false; break; }
+        members.push({ key, value: val });
+      }
+      if (!ok || members.length === 0) continue;
+      const k = members.every((m) => typeof m.value === "number") ? "numeric"
+        : members.every((m) => typeof m.value === "string") ? "string" : "mixed";
+      const info = {
+        name: d.id.name, members, kind: k, exported, runtime: true,
+        declNode: d, stmtNode: stmt, schemaNode: ec.schemaNode,
+      };
+      enums.set(d.id.name, info);
+      enumKinds.set(d.id.name, k);
+    }
+  };
+  for (const stmt of ast.body) scanEnumStmt(stmt, stmt.type === "ExportNamedDeclaration");
+
   // Pass 1: TS interface/type alias declarations (names first)
   const rawDecls = [];
   const scanTypes = (stmt, exported) => {
@@ -265,6 +322,51 @@ function collectStructs(ast, diagnostics, filename) {
     }
   };
   for (const stmt of ast.body) scanTypes(stmt, stmt.type === "ExportNamedDeclaration");
+
+  // Pass 1b: TS enum declarations -> defineEnum lowering
+  for (const stmt of ast.body) {
+    const exported = stmt.type === "ExportNamedDeclaration";
+    const decl = exported ? stmt.declaration : stmt;
+    if (!decl || decl.type !== "TSEnumDeclaration" || !decl.id) continue;
+    const members = [];
+    let next = 0;
+    for (const m of decl.members || []) {
+      let key = null;
+      if (m.id) {
+        if (m.id.type === "Identifier") key = m.id.name;
+        else if (m.id.type === "Literal") key = String(m.id.value);
+        else key = keyName(m.id);
+      }
+      if (key == null) {
+        diagnostics.push(makeDiagnostic("E-KORI-008", "error",
+          `unsupported enum member in '${decl.id.name}'`, filename, m));
+        continue;
+      }
+      let value;
+      if (m.initializer) {
+        value = evalEnumLiteral(m.initializer);
+        if (value === null) {
+          diagnostics.push(makeDiagnostic("E-KORI-008", "error",
+            `enum member '${key}' initializer must be a number or string literal`,
+            filename, m.initializer));
+          value = next;
+        }
+        if (typeof value === "number") next = value + 1;
+      } else {
+        value = next++;
+      }
+      members.push({ key, value });
+    }
+    const k = members.length && members.every((m) => typeof m.value === "number") ? "numeric"
+      : members.length && members.every((m) => typeof m.value === "string") ? "string" : "mixed";
+    const info = {
+      name: decl.id.name, members, kind: k, exported, runtime: false,
+      declNode: decl, stmtNode: stmt,
+    };
+    rawEnums.push(info);
+    enums.set(info.name, info);
+    enumKinds.set(info.name, k);
+  }
 
   const names = new Set();
   const primitiveAliases = new Map();
@@ -344,6 +446,10 @@ function collectStructs(ast, diagnostics, filename) {
         if (KORI_TOKENS.has(name)) return name;
         if (TOKEN_ALIASES[name]) return TOKEN_ALIASES[name];
         if (name === "KoriDynamic") return "dyn";
+        if (enumKinds.has(name)) {
+          const k = enumKinds.get(name);
+          return k === "numeric" ? "f64" : k === "string" ? "str" : "dyn";
+        }
         if (primitiveAliases.has(name)) return primitiveAliases.get(name);
         if (names.has(name)) return name;
         return "dyn";
@@ -423,7 +529,10 @@ function collectStructs(ast, diagnostics, filename) {
   for (const [name, info] of existingRuntime) {
     if (!structs.has(name)) structs.set(name, info);
   }
-  return { structs, existingRuntime, rawDecls, primitiveAliases };
+  return {
+    structs, existingRuntime, rawDecls, primitiveAliases,
+    enums, enumKinds, rawEnums,
+  };
 }
 
 export function transform(source, options = {}) {
@@ -477,7 +586,8 @@ export function transform(source, options = {}) {
     }
   }
 
-  const { structs, existingRuntime, rawDecls, primitiveAliases } = collectStructs(ast, diagnostics, filename);
+  const { structs, existingRuntime, rawDecls, primitiveAliases, enums, enumKinds, rawEnums } =
+    collectStructs(ast, diagnostics, filename);
 
   // Determine effective mode
   const explicitLevel = options.level && options.level !== "auto" ? levelName(options.level) : null;
@@ -530,10 +640,18 @@ export function transform(source, options = {}) {
     level: levelNum,
     structs: [],
     fixedArrays: [],
+    enums: [],
     sealedObjects: 0,
     structObjects: 0,
     diagnostics,
   };
+  for (const info of enums.values()) {
+    analysis.enums.push({
+      name: info.name,
+      kind: info.kind,
+      members: info.members.map((m) => ({ key: m.key, value: m.value })),
+    });
+  }
 
   const existingStructNames = new Set(existingRuntime.keys());
   const emittedStructAliases = new Set();
@@ -598,6 +716,16 @@ export function transform(source, options = {}) {
     if (!info.runtime) handledStructDecls.add(info.declNode);
   }
 
+  const enumDeclText = (info, withExport) => {
+    imports.add("defineEnum");
+    const exp = withExport && info.exported ? "export " : "";
+    const body = info.members
+      .map((m) => `${schemaKey(m.key)}: ${JSON.stringify(m.value)}`)
+      .join(", ");
+    const suffix = emit === "ts" ? " as const" : "";
+    return `${exp}const ${info.name} = defineEnum({ ${body} })${suffix};`;
+  };
+
   // Type helpers
   const shapeFromTypeNode = (typeNode) => {
     const t = unwrapTypeAnnotation(typeNode);
@@ -631,6 +759,10 @@ export function transform(source, options = {}) {
             sizeExpr: sizeNode ? source.slice(sizeNode.start, sizeNode.end) : undefined,
           };
         }
+        if (enumKinds.has(name)) {
+          const k = enumKinds.get(name);
+          return { kind: "token", token: k === "numeric" ? "f64" : k === "string" ? "str" : "dyn" };
+        }
         if (structs.has(name) || existingStructNames.has(name)) return { kind: "struct", name };
         if (KORI_TOKENS.has(name)) return { kind: "token", token: name };
         if (TOKEN_ALIASES[name]) return { kind: "token", token: TOKEN_ALIASES[name] };
@@ -656,6 +788,10 @@ export function transform(source, options = {}) {
         if (name === "KoriDynamic") return "dyn";
         if (KORI_TOKENS.has(name)) return name;
         if (TOKEN_ALIASES[name]) return TOKEN_ALIASES[name];
+        if (enumKinds.has(name)) {
+          const k = enumKinds.get(name);
+          return k === "numeric" ? "f64" : k === "string" ? "str" : "dyn";
+        }
         if (primitiveAliases.has(name)) return primitiveAliases.get(name);
         if (structs.has(name) || existingStructNames.has(name)) return name;
         return "dyn";
@@ -736,6 +872,10 @@ export function transform(source, options = {}) {
       case "TSTypeReference": {
         if (node.typeName && node.typeName.type === "Identifier") {
           const name = node.typeName.name;
+          if (enumKinds.has(name)) {
+            ms.overwrite(node.start, node.end, `(typeof ${name})[keyof typeof ${name}]`);
+            return;
+          }
           if (name === "KoriDynamic") {
             ms.overwrite(node.start, node.end, "dyn");
             touchTokenImport("dyn");
@@ -909,6 +1049,16 @@ export function transform(source, options = {}) {
     const hint = findKoriHint(source, stmt.start);
     if (hint) ctx = { ...ctx, hint };
     // Top-level type declarations replaced/skipped
+    if (stmt.type === "TSEnumDeclaration") {
+      const info = stmt.id ? enums.get(stmt.id.name) : null;
+      if (info && !info.runtime && info.declNode === stmt) {
+        ms.overwrite(stmt.start, stmt.end, enumDeclText(info, false));
+      } else {
+        error("E-KORI-008", "unsupported TypeScript enum declaration", stmt,
+          "use a numeric/string literal enum so Kori can lower it to defineEnum");
+      }
+      return;
+    }
     if (stmt.type === "TSInterfaceDeclaration" || stmt.type === "TSTypeAliasDeclaration") {
       if (existingAliasNodes.has(stmt)) {
         if (emit === "js") ms.remove(stmt.start, stmt.end);
@@ -926,6 +1076,16 @@ export function transform(source, options = {}) {
     }
     if (stmt.type === "ExportNamedDeclaration" && stmt.declaration) {
       const decl = stmt.declaration;
+      if (decl.type === "TSEnumDeclaration") {
+        const info = decl.id ? enums.get(decl.id.name) : null;
+        if (info && !info.runtime && info.declNode === decl) {
+          ms.overwrite(stmt.start, stmt.end, enumDeclText(info, true));
+        } else {
+          error("E-KORI-008", "unsupported TypeScript enum declaration", stmt,
+            "use a numeric/string literal enum so Kori can lower it to defineEnum");
+        }
+        return;
+      }
       if (decl.type === "TSInterfaceDeclaration" || decl.type === "TSTypeAliasDeclaration") {
         if (existingAliasNodes.has(decl)) {
           if (emit === "js") ms.remove(stmt.start, stmt.end);
@@ -941,7 +1101,7 @@ export function transform(source, options = {}) {
         }
         return;
       }
-      if (decl.type === "TSEnumDeclaration" || decl.type === "TSModuleDeclaration") {
+      if (decl.type === "TSModuleDeclaration") {
         error("E-KORI-008", `unsupported TypeScript declaration '${decl.type}' for Kori emit`, stmt,
           "rewrite as a Kori struct/type alias or compile separately before Kori");
         return;
@@ -1041,6 +1201,18 @@ export function transform(source, options = {}) {
         fixedInfo = fixed;
         imports.add("FixedArray");
         if (KORI_TOKENS.has(fixed.elemToken)) touchTokenImport(fixed.elemToken);
+      }
+
+      // existing runtime enum declaration: const E = defineEnum({...})
+      const ec = decl.init ? parseDefineEnumCall(decl.init) : null;
+      if (ec && decl.id && decl.id.type === "Identifier") {
+        imports.add("defineEnum");
+        const info = enums.get(decl.id.name);
+        if (emit === "ts" && (node.declarations || []).length === 1 && info) {
+          ms.overwrite(node.start, node.end, enumDeclText(info, false));
+        }
+        scope.define(decl.id.name, null);
+        continue;
       }
 
       // existing runtime struct declaration: const Session = struct({...})
@@ -1314,7 +1486,7 @@ export function transform(source, options = {}) {
         }
         // struct/seal/softSeal runtime calls: don't wrap schema args
         if (callee && callee.type === "Identifier" &&
-            ["struct", "seal", "softSeal"].includes(callee.name)) {
+            ["struct", "seal", "softSeal", "defineEnum"].includes(callee.name)) {
           imports.add(callee.name);
           for (const arg of node.arguments || []) {
             visit(arg, scope, { ...ctx, skipObjectWrap: true, expected: null });

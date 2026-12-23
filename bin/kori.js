@@ -435,6 +435,11 @@ function cmdReport(opts, config, cwd) {
       for (const f of a.fixedArrays) {
         process.stdout.write(`  fixedArray ${f.name || "<expr>"}: ${f.element}[${f.size || "?"}]\n`);
       }
+      for (const e of a.enums || []) {
+        process.stdout.write(
+          `  enum ${e.name}: { ${e.members.map((m) => `${m.key}: ${JSON.stringify(m.value)}`).join(", ")} }\n`
+        );
+      }
     }
   }
   return errors ? 1 : 0;

@@ -37,6 +37,7 @@ export interface KoriAnalysis {
   level: number;
   structs: Array<{ name: string; fields: Array<{ name: string; token: string; readonly?: boolean }> }>;
   fixedArrays: Array<{ name: string; element: string; size?: string; line?: number }>;
+  enums: Array<{ name: string; kind: "numeric" | "string" | "mixed"; members: Array<{ key: string; value: string | number }> }>;
   sealedObjects: number;
   structObjects: number;
   diagnostics: KoriDiagnostic[];

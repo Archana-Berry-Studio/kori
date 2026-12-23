@@ -188,6 +188,39 @@ let esc: KoriDynamic<{ x: number }> = { x: 4 }; // no sealing/wrapping
 (`Session.bytes * n`) and speedup. Example on Node 26: ~2.9x faster and
 ~80% less memory (12.2 MB estimated vs 2.48 MB exact for 200k rows).
 
+### TS enums lowered to frozen `defineEnum`
+
+Node.js built-in type stripping intentionally rejects non-erasable syntax
+(`enum`, `namespace`, parameter properties), while Bun transpiles enums. Kori
+normalizes both worlds by lowering enum declarations to a frozen runtime enum
+with TS-compatible numeric reverse mapping — so output is erasable TS and plain
+JS that runs identically on Node, Bun and MochiBerry:
+
+```ts
+export enum Color { Red = 1, Green, Blue = 4 }
+export enum Mode { Fast = "fast", Safe = "safe" }
+let c: Color = Color.Green;
+Color[4] === "Blue"; // reverse mapping
+```
+
+`--emit js`:
+
+```js
+export const Color = defineEnum({ Red: 1, Green: 2, Blue: 4 });
+export const Mode = defineEnum({ Fast: "fast", Safe: "safe" });
+let c = Color.Green;
+```
+
+`--emit ts`:
+
+```ts
+export const Color = defineEnum({ Red: 1, Green: 2, Blue: 4 }) as const;
+let c: (typeof Color)[keyof typeof Color] = Color.Green;
+```
+
+Constant number/string initializers (and negative numbers) plus auto-increment
+are supported; computed initializers report `E-KORI-008`.
+
 ## Modes & directives
 
 Per-file directive (`"use kori:<level>"`) or `--mode`:
@@ -309,6 +342,7 @@ Diagnostics codes:
 - `struct(schema)` → constructor with sealed non-configurable fields, coerced by token.
 - `ro(token)` → marks a struct/fixed-array field read-only (non-writable; writes throw).
 - `KoriDynamic<T>` → TS type escape hatch (not sealed/wrapped).
+- `defineEnum(values)` → frozen enum object with numeric reverse mapping.
 - `seal(obj, schema?)` → hard-seals existing literal; unknown props throw later.
 - `softSeal(obj, schema?, policy?)` → sealed target + spill map (`warn`/`silent`/`throw`).
 - `FixedArray(Struct | token, n)` → SoA TypedArray columns + sealed index views + `length`.
@@ -330,16 +364,18 @@ npm run test:bun  # bun test tests/bun.test.mjs
 npm run test:mbjs # node tests/mbjs-runner.mjs
 ```
 
-- **Node.js**: 19 tests — runtime rigidity/coercion/SoA/readonly, TS→JS &
+- **Node.js**: 20 tests — runtime rigidity/coercion/SoA/readonly, TS→JS &
   TS→TS outputs executed, Kori-JS/Kori-TS round-trip, JS→TS, readonly
-  fields, `@kori dynamic/soft` hints + `KoriDynamic`, diagnostics, CLI
-  build/convert/check/report/bench/init, Node loader, esbuild/Vite plugins.
-- **Bun.js**: 6 tests — runtime, readonly + escape-hatch hints, transformed
-  JS, direct Kori-TS execution, Kori-JS example, Bun `plugin()` loading `.kori.ts`.
-- **MochiBerry (mbjs)**: 6 checks — runtime + FixedArray + rigid views,
+  fields, `@kori dynamic/soft` hints + `KoriDynamic`, enum lowering,
+  diagnostics, CLI build/convert/check/report/bench/init, Node loader,
+  esbuild/Vite plugins.
+- **Bun.js**: 7 tests — runtime, readonly + escape-hatch hints, enum lowering,
+  transformed JS, direct Kori-TS execution, Kori-JS example, Bun `plugin()`
+  loading `.kori.ts`.
+- **MochiBerry (mbjs)**: 7 checks — runtime + FixedArray + rigid views,
   plain TS→Kori-JS, FixedArray SoA, Kori-JS sealing, softSeal spill +
-  primitive FixedArray, readonly + `@kori` hints. Runner finds `mbjs` via
-  `MBJS` env or `../libmochiberry/build/mbjs(.exe)`.
+  primitive FixedArray, readonly + `@kori` hints, enum lowering. Runner finds
+  `mbjs` via `MBJS` env or `../libmochiberry/build/mbjs(.exe)`.
 
 ## Repository layout
 
@@ -361,13 +397,21 @@ kori/
   structs, primitive aliases resolved, other aliases preserved as type-only),
   type annotations, `as`/`satisfies`/`!`, type-only imports, generics on
   functions/classes, `FixedArray<T, N>`.
-- Unsupported TS declarations (`enum`, `namespace`, decorators) produce
-  `E-KORI-008` rather than silently miscompiling.
+- `enum` with constant number/string initializers is lowered to `defineEnum`;
+  `namespace`, decorators and computed enum initializers produce `E-KORI-008`
+  rather than silently miscompiling.
 - Plain `.ts`/`.js` files without `.kori.*` or `"use kori"` are handled by the
   CLI; bundler plugins target `.kori.ts` / `.kori.js` files.
 - Kori-TS output is valid TypeScript and directly runnable on Node.js 22+/26
   and Bun.js; `mbjs` executes Kori-JS output (it has no TypeScript type
   stripper).
+
+## References
+
+- Node.js TypeScript support (type stripping & non-erasable syntax):
+  https://nodejs.org/api/typescript.html
+- TypeScript 5.9 release notes (`import defer`, `tsc --init` defaults):
+  https://www.typescriptlang.org/docs/handbook/release-notes/typescript-5-9.html
 
 ## License
 
